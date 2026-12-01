@@ -1,14 +1,15 @@
 // Hub sign-in: the SAR Systems Hub POSTs a launch token here (through its /dashboards/<slug> proxy).
-import { verifyHubToken, findActiveUser, sanitizeHubOrigin } from './_auth.js';
+import { verifyHubToken, findActiveUser, sanitizeHubOrigin, mintSession } from './_auth.js';
 
 const toScript = (v) => JSON.stringify(v ?? '').replace(/</g, '\\u003c');
 
-function handoffPage(user, widgetToken, slug, hubOrigin) {
+function handoffPage(user, widgetToken, slug, hubOrigin, session) {
   return `<!doctype html><html><head><meta charset="utf-8"><title>Signing in…</title></head><body>
 <p>Signing you in…</p>
 <script>
   try {
     sessionStorage.setItem('sar_hub_sso_user', JSON.stringify(${toScript(user)}));
+    sessionStorage.setItem('sar_hub_session_token', ${toScript(session)});
     var widgetToken = ${toScript(widgetToken)};
     if (widgetToken) {
       sessionStorage.setItem('sar_hub_widget_token', widgetToken);
@@ -44,7 +45,7 @@ export default async function handler(req, res) {
     const profile = { ...user, email, name: user.name || email };
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store');
-    return res.status(200).send(handoffPage(profile, body.widget_token, slug, sanitizeHubOrigin(body.hub_origin)));
+    return res.status(200).send(handoffPage(profile, body.widget_token, slug, sanitizeHubOrigin(body.hub_origin), mintSession(email)));
   } catch (err) {
     console.error('sso-verify: lookup error:', err.message);
     return res.status(500).send('Something went wrong. Please try again.');

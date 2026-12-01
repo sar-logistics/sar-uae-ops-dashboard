@@ -55,3 +55,49 @@ export function sanitizeHubOrigin(raw) {
   } catch (_) {}
   return DEFAULT_HUB_ORIGIN;
 }
+
+// ── Session pass ─────────────────────────────────────────────────────────────
+// After a Hub or Google sign-in the server hands the browser a signed pass (12 hours). Every data
+// endpoint (api/mongo.js, and the reads of api/mongo-batch.js) refuses requests
+// without one, so the data can't be read or changed by calling the API directly.
+// Its key is derived from SSO_SHARED_SECRET with this dashboard's own label, so a Hub launch token
+// (or another dashboard's pass) can never pass as one.
+const SESSION_TTL_SEC = 12 * 60 * 60;
+const b64urlOf = (buf) => Buffer.from(buf).toString('base64').replace(/=+$/, '').replace(/\+/g, '-').replace(/\//g, '_');
+
+function sessionKey() {
+  const secret = process.env.SSO_SHARED_SECRET;
+  if (!secret) throw Object.assign(new Error('SSO_SHARED_SECRET is not set'), { misconfigured: true });
+  return crypto.createHmac('sha256', secret).update(`${DB_NAME} session v1`).digest();
+}
+
+export function mintSession(email) {
+  const head = b64urlOf(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
+  const body = b64urlOf(JSON.stringify({ iss: `${DB_NAME}-session`, sub: email, exp: Math.floor(Date.now() / 1000) + SESSION_TTL_SEC }));
+  return `${head}.${body}.${b64urlOf(crypto.createHmac('sha256', sessionKey()).update(`${head}.${body}`).digest())}`;
+}
+
+export function verifySession(token) {
+  const [head, body, sig] = String(token).split('.');
+  if (!head || !body || !sig) throw new Error('malformed');
+  const want = crypto.createHmac('sha256', sessionKey()).update(`${head}.${body}`).digest();
+  const got = b64url(sig);
+  if (want.length !== got.length || !crypto.timingSafeEqual(want, got)) throw new Error('bad signature');
+  const p = JSON.parse(b64url(body).toString('utf8'));
+  if (p.iss !== `${DB_NAME}-session` || typeof p.exp !== 'number' || Date.now() / 1000 >= p.exp || !p.sub) throw new Error('expired');
+  return p.sub;
+}
+
+// The caller's user record, or null when there is no valid pass or the person is no longer an active user.
+export async function authenticate(req) {
+  const m = /^Bearer\s+(.+)$/i.exec(req.headers.authorization || '');
+  if (!m) return null;
+  let email;
+  try { email = verifySession(m[1]); } catch (err) { if (err.misconfigured) throw err; return null; }
+  return findActiveUser(email);
+}
+
+// Shared refusal so the page knows to send the person back to the sign-in page.
+export function refuse(res) {
+  return res.status(401).json({ error: 'Please sign in again.', signin: true });
+}

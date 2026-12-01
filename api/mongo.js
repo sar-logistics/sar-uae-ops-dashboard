@@ -1,4 +1,5 @@
 import { MongoClient } from 'mongodb';
+import { authenticate, refuse } from './_auth.js';
 const uri = process.env.MONGO_URI;
 // Collections the dashboard's batch API (api/mongo-batch.js) serves from its in-memory copy.
 // Any write to them moves _meta.dataVersion so that copy is rebuilt on the next page load
@@ -17,9 +18,12 @@ async function getClient() {
 export default async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
   if (req.method === 'OPTIONS') return res.status(200).end();
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
+  // Only signed-in, active users (see api/_auth.js).
+  try { if (!(await authenticate(req))) return refuse(res); }
+  catch (e) { console.error('mongo auth:', e.message); return res.status(500).json({ error: 'Server misconfiguration. Contact your administrator.' }); }
   try {
     const { action, collection, filter = {}, update, document, documents, limit = 2000, skip = 0 } = req.body;
     const c   = await getClient();
