@@ -250,6 +250,16 @@ function dailySyncUae(force) {
 /** Same as dailySyncUae but skips the safety check - only for a real, expected drop in rows. */
 function dailySyncUaeForce() { dailySyncUae(true); }
 
+/** Push ONLY the Ops Mapping tab (Job Owner / Reporting To) to the dashboard - jobs and charge lines are not touched (02-Dec-2026). */
+function pushUaeOpsMapping() {
+  var sh = SpreadsheetApp.openById(UAE.DEST_ID).getSheetByName(UAE_TABS.ops);
+  if (!sh) throw new Error('Tab "' + UAE_TABS.ops + '" not found in the UAE source sheet');
+  var ops = uaeParseOpsMapping(sh.getDataRange().getValues());
+  if (!ops.length) throw new Error('Ops Mapping tab has no rows - nothing pushed, the dashboard keeps its current mapping.');
+  uaePush('OpsMapping', ops);
+  Logger.log('UAE Ops Mapping pushed: %s rows', ops.length);
+}
+
 /** Runs dailySyncUae every day around 10:30 IST (the RPA refreshes the JPA at ~10:07). */
 function setupDailyTrigger() {
   ScriptApp.getProjectTriggers().forEach(function (t) { if (t.getHandlerFunction() === 'dailySyncUae') ScriptApp.deleteTrigger(t); });
