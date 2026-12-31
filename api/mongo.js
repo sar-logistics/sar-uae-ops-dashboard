@@ -1,5 +1,5 @@
 import { MongoClient } from 'mongodb';
-import { authenticate, refuse } from './_auth.js';
+import { authenticate, refuse, DB_NAME } from './_auth.js';
 const uri = process.env.MONGO_URI;
 // Collections the dashboard's batch API (api/mongo-batch.js) serves from its in-memory copy.
 // Any write to them moves _meta.dataVersion so that copy is rebuilt on the next page load
@@ -10,6 +10,11 @@ async function stampChange(db, collection) {
   await db.collection('_meta').updateOne(
     { _id: 'dataVersion' }, { $set: { updatedAt: new Date() } }, { upsert: true });
 }
+// What the dashboard itself saves (bell status, comments) is kept apart on staging, so trying
+// things there never shows up on the live site.
+const STATE_DB = process.env.VERCEL_ENV === 'production' ? DB_NAME : DB_NAME + '-staging';
+const STATE_COLLECTIONS = new Set(['notification_state', 'shipment_comments']);
+
 let client;
 async function getClient() {
   if (!client) { client = new MongoClient(uri); await client.connect(); }
@@ -27,7 +32,8 @@ export default async function handler(req, res) {
   try {
     const { action, collection, filter = {}, update, document, documents, limit = 2000, skip = 0 } = req.body;
     const c   = await getClient();
-    const db  = c.db((process.env.MONGO_DB || 'sar-uae-ops'));
+    if (typeof collection !== 'string') return res.status(400).json({ error: 'collection is required' });
+    const db  = c.db(STATE_COLLECTIONS.has(collection) ? STATE_DB : DB_NAME);
     const col = db.collection(collection);
     if (action === 'find')      { const docs = await col.find(filter).skip(skip).limit(limit).toArray(); return res.status(200).json({ documents: docs }); }
     if (action === 'findOne')   { const doc  = await col.findOne(filter); return res.status(200).json({ document: doc }); }
@@ -36,6 +42,13 @@ export default async function handler(req, res) {
     if (action === 'bulkWrite') {
       const ops = documents.map(d => ({ updateOne: { filter: { shipmentId: d.shipmentId }, update: { $set: d }, upsert: true } }));
       const r   = await col.bulkWrite(ops, { ordered: false });
+      await stampChange(db, collection);
+      return res.status(200).json({ result: r });
+    }
+    if (action === 'deleteOne') {
+      // Only used to remove a user; an empty filter would delete an arbitrary record
+      if (collection !== 'users' || typeof filter.email !== 'string' || !filter.email) return res.status(400).json({ error: 'deleteOne needs a user email' });
+      const r = await col.deleteOne({ email: filter.email });
       await stampChange(db, collection);
       return res.status(200).json({ result: r });
     }
